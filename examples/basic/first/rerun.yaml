@@ -1,0 +1,35 @@
+apiVersion: tekton.dev/v1
+kind: TaskRun
+metadata:
+  annotations:
+    chains.tekton.dev/signed: "true"
+    pipeline.openshift.io/started-by: cluster-admin
+    pipeline.tekton.dev/release: 8f9940e28516ce6c1788536272e81a087e97107e
+    results.tekton.dev/childReadyForDeletion: "true"
+    results.tekton.dev/record: app-prod-tooling/results/9159da43-e3fa-41c6-a4e3-1d121c3c4082/records/d30c18a8-0ed4-4353-9dbf-724d8c9af443
+    results.tekton.dev/result: app-prod-tooling/results/9159da43-e3fa-41c6-a4e3-1d121c3c4082
+    results.tekton.dev/stored: "true"
+  labels:
+    app.kubernetes.io/managed-by: tekton-pipelines
+    tekton.dev/memberOf: tasks
+    tekton.dev/pipeline: pipeline-anz-cutover-sync
+    tekton.dev/pipelineRun: pipeline-anz-cutover-sync-vlnah7
+    tekton.dev/pipelineRunUID: 9159da43-e3fa-41c6-a4e3-1d121c3c4082
+    tekton.dev/pipelineTask: promote-secondary
+    tekton.dev/task: promote-secondary
+  name: pipeline-anz-cutover-sync-vlnah7-promote-secondary-gggg
+  namespace: app-prod-tooling
+spec:
+  params:
+  - name: cluster2
+    value: https://api.dr-n7m27-1.vkd3.p3.openshiftapps.com:443
+  - name: application
+    value: one
+  - name: input-var
+    value: |
+      20261023063445_cutover-shutdown-snap_d39dec98-8b51-4914-8956-4667ca235ba1
+  serviceAccountName: pipeline
+  taskRef:
+    kind: Task
+    name: promote-secondary
+  timeout: 1h0m0s

@@ -1,0 +1,687 @@
+# todo:
+# get the sourceApplicationUID from the application ass an ENV Var
+# add the amr to the secondary - wait for the first snapshot for the amr to come good?
+# removove hard coding 
+
+
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: pipeline-cut-back-sync
+  ##namespace: andrew-tooling
+spec:
+  params:
+    - default: 'https://api.prod-b8bz4.qi66.p3.openshiftapps.com:443'
+      name: cluster1
+      type: string
+    - default: 'https://api.dr-b8bz4-1.a2km.p3.openshiftapps.com:443'
+      name: cluster2
+      type: string
+    - default: ""
+      name: application
+      type: string
+    - default: ""
+      name: application-vault
+      type: string
+    - default: ""
+      name: application-namespace
+      type: string
+    - default: ""
+      name: appmirrorrelationship
+      type: string
+  #workspaces:
+  #  - name: this-workspace
+  tasks:
+    - name: oc-login-test-cluster1
+      params:
+        - name: cluster1
+          value: $(params.cluster1)
+      taskRef:
+        kind: Task
+        name: oc-login-test-cluster1
+
+    - name: oc-login-test-cluster2
+      params:
+        - name: cluster2
+          value: $(params.cluster2)
+      taskRef:
+        kind: Task
+        name: oc-login-test-cluster2
+
+    - name: check-application-and-application-vault
+      params:
+        - name: cluster2
+          value: $(params.cluster2)
+        - name: application
+          value: $(params.application)
+        - name: application-vault
+          value: $(params.application-vault)
+        - name: application-namespace
+          value: $(params.application-namespace)
+      taskRef:
+        kind: Task
+        name: check-application-and-application-vault
+      runAfter:
+        - oc-login-test-cluster1
+        - oc-login-test-cluster2
+
+    - name: create-shutdownsnapshot-secondary
+      params:
+        - name: cluster2
+          value: $(params.cluster2)
+        - name: application
+          value: $(params.application)
+        - name: application-vault
+          value: $(params.application-vault)
+        - name: application-namespace
+          value: $(params.application-namespace)
+      taskRef:
+        kind: Task
+        name: create-shutdownsnapshot-secondary
+      runAfter:
+        - check-application-and-application-vault
+
+
+    - name: promote-primary
+      params:
+        - name: cluster1
+          value: $(params.cluster1)
+        - name: input-var
+          value: $(tasks.create-shutdownsnapshot-secondary.results.shutdownsnapshotid)
+        - name: application-namespace
+          value: $(params.application-namespace)
+        - name: appmirrorrelationship
+          value: $(params.appmirrorrelationship)
+      taskRef:
+        kind: Task
+        name: promote-primary
+      runAfter:
+        - create-shutdownsnapshot-secondary
+
+
+    #- name: check-pods-sleep
+    #  params:
+    #    - name: cluster1
+    #      value: $(params.cluster1)
+    #    - name: application-namespace
+    #      value: $(params.application-namespace)
+    #  taskRef:
+    #    kind: Task
+    #    name: check-pods-sleep
+    #  runAfter:
+    #    - promote-primary
+
+    - name: delete-amr-primary
+      params:
+        - name: cluster1
+          value: $(params.cluster1)
+        - name: application-namespace
+          value: $(params.application-namespace)
+        - name: appmirrorrelationship
+          value: $(params.appmirrorrelationship)      
+      taskRef:
+        kind: Task
+        name: delete-amr-primary
+      runAfter:
+        - promote-primary
+
+    - name: get-applicationid-primary
+      params:
+        - name: cluster1
+          value: $(params.cluster1)
+        - name: application
+          value: $(params.application)
+        - name: application-namespace
+          value: $(params.application-namespace)    
+      taskRef:
+        kind: Task
+        name: get-applicationid-primary
+      runAfter:
+        - delete-amr-primary
+
+    - name: create-amr-secondary
+      params:
+        - name: cluster2
+          value: $(params.cluster2)
+        - name: application
+          value: $(params.application)
+        - name: application-namespace
+          value: $(params.application-namespace)
+        - name: application-vault
+          value: $(params.application-vault) 
+        - name: appmirrorrelationship
+          value: $(params.appmirrorrelationship)
+        - name: input-var
+          value: $(tasks.get-applicationid-primary.results.applicationid)
+      taskRef:
+        kind: Task
+        name: create-amr-secondary
+      runAfter:
+        - get-applicationid-primary
+
+
+
+
+
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: oc-login-test-cluster1
+  #namespace: andrew-tooling
+spec:
+  params:
+  - name: cluster1
+    type: string
+  steps:
+  - name: oc-login
+    image: image-registry.openshift-image-registry.svc:5000/openshift/base-image:v0.0.5
+    script: |
+      #!/usr/bin/env bash
+      oc login $(params.cluster1) --token=$CLUSTER_CREDENTIALS
+
+    env:
+      - name: CLUSTER_CREDENTIALS
+        valueFrom:
+          secretKeyRef:
+            name: cluster-credentials
+            key: cluster1
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: oc-login-test-cluster2
+  #namespace: andrew-tooling
+spec:
+  params:
+  - name: cluster2
+    type: string
+  steps:
+  - name: oc-login
+    image: image-registry.openshift-image-registry.svc:5000/openshift/base-image:v0.0.5
+    script: |
+      #!/usr/bin/env bash
+      oc login $(params.cluster2) --token=$CLUSTER_CREDENTIALS
+
+    env:
+      - name: CLUSTER_CREDENTIALS
+        valueFrom:
+          secretKeyRef:
+            name: cluster-credentials
+            key: cluster2
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: check-application-and-application-vault
+  #namespace: andrew-tooling
+spec:
+  params:
+  - name: cluster2
+    type: string
+  - name: application
+    type: string
+  - name: application-vault
+    type: string 
+  - name: application-namespace
+    type: string
+  steps:
+  - name: oc-login
+    image: image-registry.openshift-image-registry.svc:5000/openshift/base-image:v0.0.5
+    script: |
+      #!/usr/bin/env bash
+      oc login $(params.cluster2) --token=$CLUSTER_CREDENTIALS
+      
+
+      STATUS=$(oc get application $(params.application) -n $(params.application-namespace) -o json | jq -r '.status.protectionHealthState, .status.protectionState' )
+      if [[ "$STATUS" == *"Healthy"* && "$STATUS" == *"Protected"* ]]; then
+         echo "Application $(params.application) is in a Healthy and Protected State"
+      else
+         echo "Application $(params.application) is not in a Healthy or Protected State, exiting here."
+         exit 1
+      fi
+
+      APPVAULT_STATUS=$(oc get appvault $(params.application-vault) -n trident-protect -o json | jq -r '.status.state')
+      if [[ "$APPVAULT_STATUS" == Available ]]; then
+         echo "Application Vault is Available and on-line"
+      else
+         echo "Application Vault $(params.application-vault) in trident-protect namespace is not Available, exiting here."
+         exit 1
+      fi
+
+
+    env:
+      - name: CLUSTER_CREDENTIALS
+        valueFrom:
+          secretKeyRef:
+            name: cluster-credentials
+            key: cluster2
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: create-shutdownsnapshot-secondary
+  #namespace: andrew-tooling
+spec:
+  results:
+    - name: shutdownsnapshotid
+      description: "passing the variable between tasks"
+  params:
+  - name: cluster2
+    type: string
+  - name: application
+    type: string
+  - name: application-vault
+    type: string
+  - name: application-namespace
+    type: string
+  steps:
+  - name: oc-login
+    image: image-registry.openshift-image-registry.svc:5000/openshift/base-image:v0.0.5
+    script: |
+      #!/usr/bin/env bash
+
+
+      oc login $(params.cluster2) --token=$CLUSTER_CREDENTIALS  
+
+
+      RETRIES=300
+      SLEEP_BETWEEN_RETRIES=2
+      RETRY_COUNT=0
+
+      while [[ $RETRY_COUNT -lt $RETRIES ]]; do
+        SNAPS_BACKUPS=$(oc get backup,snapshot -o json -n $(params.application-namespace) | jq -r '.items[].status.state' | uniq)
+
+        if [[ "$SNAPS_BACKUPS" != "Completed" ]]; then
+          RETRY_COUNT=$((RETRY_COUNT + 1))
+          echo "Waiting for the current snapshot and backup to complete - (Attempt $RETRY_COUNT/$RETRIES). Waiting $SLEEP_BETWEEN_RETRIES seconds"
+
+        # Check hit the maximum number of retries
+          if [[ $RETRY_COUNT -eq $RETRIES ]]; then
+            echo "Error: Maximum retries ($RETRIES) reached. Exiting."
+            exit 1
+          fi
+
+          sleep "$SLEEP_BETWEEN_RETRIES"
+        else
+          echo "Current snapshot and backup have completed."
+          break
+        fi
+      done
+    
+
+      oc apply -f - <<EOF
+      apiVersion: protect.trident.netapp.io/v1
+      kind: ShutdownSnapshot
+      metadata:
+        name: cutover-shutdown-snap
+        namespace: $(params.application-namespace)
+      spec:
+        appVaultRef: $(params.application-vault)
+        applicationRef: $(params.application)
+      EOF
+
+      RETRIES=60
+      SLEEP_BETWEEN_RETRIES=2
+      RETRY_COUNT=0
+
+      while [[ $RETRY_COUNT -lt $RETRIES ]]; do
+        SHUTDOWNSNAPSHOT=$(oc get shutdownsnapshot cutover-shutdown-snap -o json -n $(params.application-namespace) | jq -r '.status.state')
+
+        if [[ "$SHUTDOWNSNAPSHOT" != "Completed" ]]; then
+          RETRY_COUNT=$((RETRY_COUNT + 1))
+          echo "Shutdownsnapshot not completed yet (Attempt $RETRY_COUNT/$RETRIES). Waiting $SLEEP_BETWEEN_RETRIES seconds"
+
+        # Check hit the maximum number of retries
+          if [[ $RETRY_COUNT -eq $RETRIES ]]; then
+            echo "Error: Maximum retries ($RETRIES) reached. Exiting."
+            exit 1
+          fi
+
+          sleep "$SLEEP_BETWEEN_RETRIES"
+        else
+          echo "Shutdownsnapshot is available"
+          break
+        fi
+      done
+
+      # are their multiple schedules ? backup and snaps?
+      # if yes, disbale both.
+      # when they get created add a label to them "type: backup" & "type: snapshot"
+      # disable the schedule
+      # the schedule needs to be enabled for the shutdownsnapshot to complete.
+      oc patch schedule snap-sched1 --type=merge -p '{"spec":{"enabled":false}}' -n $(params.application-namespace)
+
+      ## get the shutdownsnapshot basename 
+      SHUTDOWNSNAPSHOT_PATH=$(oc get shutdownsnapshot cutover-shutdown-snap -o json -n $(params.application-namespace) | jq -r '.status.appArchivePath' | awk -F/ '{print $3}')
+
+      echo $SHUTDOWNSNAPSHOT_PATH
+
+      echo $SHUTDOWNSNAPSHOT_PATH > $(results.shutdownsnapshotid.path)
+
+    env:
+      - name: CLUSTER_CREDENTIALS
+        valueFrom:
+          secretKeyRef:
+            name: cluster-credentials
+            key: cluster2
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: promote-primary
+  #namespace: andrew-tooling
+spec:
+  params:
+  - name: cluster1
+    type: string
+  - name: input-var
+    type: string
+  - name: application-namespace
+    type: string
+  - name: appmirrorrelationship
+    type: string
+  steps:
+  - name: oc-login
+    image: image-registry.openshift-image-registry.svc:5000/openshift/base-image:v0.0.5
+    script: |
+      #!/usr/bin/env bash
+      oc login $(params.cluster1) --token=$CLUSTER_CREDENTIALS
+
+      echo "Go and find the AMR name here so it's not hard coced below"
+
+      STATUS=$(oc get amr $(params.appmirrorrelationship) -o json -n $(params.application-namespace) | jq -r '.status.state')
+      
+      if [[ "$STATUS" != Established ]]; then
+         echo Application Mirror Releationship is not in an Established State, exiting here.
+         exit 1
+      else
+         echo Application Mirror Releationship is in an Established State.
+      fi
+
+      CLEAN_PATH=$(echo "$SHUTDOWNSNAPSHOT_PATH" | tr -d '\n\r"')
+      echo $SHUTDOWNSNAPSHOT_PATH
+
+      echo Patching the Application Mirror Releationship
+      oc patch amr $(params.appmirrorrelationship) --type=merge -p "{\"spec\":{\"desiredState\":\"Promoted\",\"promotedSnapshot\":\"${CLEAN_PATH}\"}}" -n $(params.application-namespace)
+
+      RETRIES=300
+      SLEEP_BETWEEN_RETRIES=1
+      RETRY_COUNT=0
+
+      while [[ $RETRY_COUNT -lt $RETRIES ]]; do
+        APP_MIRROR_RELATIONSHIP=$(oc get amr $(params.appmirrorrelationship) -o json -n $(params.application-namespace) | jq -r '.status.state')
+
+        if [[ "$APP_MIRROR_RELATIONSHIP" != "Promoted" ]]; then
+          RETRY_COUNT=$((RETRY_COUNT + 1))
+          echo "Application Mirror Releationship is not Promoted yet (Attempt $RETRY_COUNT/$RETRIES). Waiting $SLEEP_BETWEEN_RETRIES seconds"
+
+        # Check hit the maximum number of retries
+          if [[ $RETRY_COUNT -eq $RETRIES ]]; then
+            echo "Error: Maximum retries ($RETRIES) reached. Exiting."
+            exit 1
+          fi
+
+          sleep "$SLEEP_BETWEEN_RETRIES"
+        else
+          echo "Application Mirror Releationship is Promoted."
+          break
+        fi
+      done
+
+      echo "Re enable the schedule"
+      oc patch schedule snap-sched1  --type=merge -p '{"spec":{"enabled":true}}' -n $(params.application-namespace)
+
+    env:
+      - name: SHUTDOWNSNAPSHOT_PATH
+        value: $(params.input-var)
+      - name: CLUSTER_CREDENTIALS
+        valueFrom:
+          secretKeyRef:
+            name: cluster-credentials
+            key: cluster1
+
+
+#---
+#apiVersion: tekton.dev/v1
+#kind: Task
+#metadata:
+#  name: check-pods-sleep
+#  #namespace: andrew-tooling
+#spec:
+#  params:
+#  - name: cluster1
+#    type: string
+#  - name: application-namespace
+#    type: string
+#  steps:
+#  - name: oc-login
+#    image: image-registry.openshift-image-registry.svc:5000/openshift/base-image:v0.0.5
+#    script: |
+#      #!/usr/bin/env bash
+#      oc login $(params.cluster1) --token=$CLUSTER_CREDENTIALS
+#    
+#      RETRIES=60
+#      SLEEP_BETWEEN_RETRIES=5
+#      RETRY_COUNT=0
+#
+#      while [[ $RETRY_COUNT -lt $RETRIES ]]; do
+#        READY=$(oc get pods -n $(params.application-namespace) -o json | jq -r '.items[].status.containerStatuses[].ready' | sort -u)
+#
+#        if [[ "$READY" == "true" ]]; then
+#          echo "All pods in $(params.application-namespace) namespace are Running."
+#          oc get pods -n $(params.application-namespace)
+#          exit 0
+#        fi
+#
+#        RETRY_COUNT=$((RETRY_COUNT + 1))
+#        echo "Not all pods Running yet (attempt $RETRY_COUNT/$RETRIES). Waiting ${SLEEP_BETWEEN_RETRIES}s"
+#
+#        if [[ $RETRY_COUNT -eq $RETRIES ]]; then
+#          echo "Error: Timed out waiting for pods in $(params.application-namespace) namespace."
+#          oc get pods -n $(params.application-namespace) || true
+#          exit 1
+#        fi
+#        sleep "$SLEEP_BETWEEN_RETRIES"
+#      done
+#
+#    env:
+#      - name: CLUSTER_CREDENTIALS
+#        valueFrom:
+#          secretKeyRef:
+#            name: cluster-credentials
+#            key: cluster1
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: delete-amr-primary
+  #namespace: andrew-tooling
+spec:
+  params:
+  - name: cluster1
+    type: string
+  - name: application-namespace
+    type: string
+  - name: appmirrorrelationship
+    type: string
+  steps:
+  - name: oc-login
+    image: image-registry.openshift-image-registry.svc:5000/openshift/base-image:v0.0.5
+    script: |
+      #!/usr/bin/env bash
+      oc login $(params.cluster1) --token=$CLUSTER_CREDENTIALS
+
+      oc delete amr $(params.appmirrorrelationship) -n $(params.application-namespace)
+      
+    env:
+      - name: CLUSTER_CREDENTIALS
+        valueFrom:
+          secretKeyRef:
+            name: cluster-credentials
+            key: cluster1
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: get-applicationid-primary
+  #namespace: andrew-tooling
+spec:
+  results:
+    - name: applicationid
+      description: "passing the variable between tasks"
+  params:
+  - name: cluster1
+    type: string
+  - name: application
+    type: string
+  - name: application-namespace
+    type: string
+  steps:
+  - name: oc-login
+    image: image-registry.openshift-image-registry.svc:5000/openshift/base-image:v0.0.5
+    script: |
+      #!/usr/bin/env bash
+      oc login $(params.cluster1) --token=$CLUSTER_CREDENTIALS
+
+      APPLICATION_ID=$(oc get application "$(params.application)" -n "$(params.application-namespace)" -o jsonpath='{.metadata.uid}')
+
+      echo $APPLICATION_ID  
+
+      printf '%s' "$APPLICATION_ID" > "$(results.applicationid.path)"
+
+    env:
+      - name: CLUSTER_CREDENTIALS
+        valueFrom:
+          secretKeyRef:
+            name: cluster-credentials
+            key: cluster1
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: create-amr-secondary
+  #namespace: andrew-tooling
+spec:
+  params:
+  - name: cluster2
+    type: string
+  - name: application
+    type: string
+  - name: application-namespace
+    type: string
+  - name: application-vault
+    type: string
+  - name: appmirrorrelationship
+    type: string
+  - name: input-var
+    type: string
+  steps:
+  - name: oc-login
+    image: image-registry.openshift-image-registry.svc:5000/openshift/base-image:v0.0.5
+    script: |
+      #!/usr/bin/env bash
+      oc login $(params.cluster2) --token=$CLUSTER_CREDENTIALS
+      
+      echo ${APPLICATION_ID}
+      echo ""
+      echo ""
+
+      oc apply -f - <<EOF
+      apiVersion: protect.trident.netapp.io/v1
+      kind: AppMirrorRelationship
+      metadata:
+        name: $(params.application)
+        namespace: $(params.application-namespace)
+      spec:
+        desiredState: Established
+        destinationAppVaultRef: $(params.application-vault)
+        namespaceMapping:
+        - destination: $(params.application-namespace)
+          source: $(params.application-namespace)
+        recurrenceRule: |-
+          DTSTART:20261001T000000Z
+          RRULE:FREQ=MINUTELY;INTERVAL=5
+        sourceAppVaultRef: $(params.application-vault)
+        sourceApplicationName: $(params.application)
+        sourceApplicationUID: ${APPLICATION_ID}
+        storageClassMapping:
+          - source: storage-class-iscsi
+            destination: storage-class-iscsi
+          - source: storage-class-nfs
+            destination: storage-class-nfs
+      EOF
+
+      RETRIES=300
+      SLEEP_BETWEEN_RETRIES=1
+      RETRY_COUNT=0
+
+      while [[ $RETRY_COUNT -lt $RETRIES ]]; do
+        APP_MIRROR_RELATIONSHIP=$(oc get amr $(params.appmirrorrelationship) -o json -n $(params.application-namespace) | jq -r '.status.state')
+
+        if [[ "$APP_MIRROR_RELATIONSHIP" != "Established" ]]; then
+          RETRY_COUNT=$((RETRY_COUNT + 1))
+          echo "Waiting for AppMirrorRelationship to reach Established (current state: $APP_MIRROR_RELATIONSHIP). (Attempt $RETRY_COUNT/$RETRIES). Waiting $SLEEP_BETWEEN_RETRIES seconds"
+
+        # Check hit the maximum number of retries
+          if [[ $RETRY_COUNT -eq $RETRIES ]]; then
+            echo "Error: Maximum retries ($RETRIES) reached. Exiting."
+            exit 1
+          fi
+
+          sleep "$SLEEP_BETWEEN_RETRIES"
+        else
+          echo "Application Mirror Releationship is Established."
+          break
+        fi
+      done
+
+    env:
+      - name: APPLICATION_ID
+        value: $(params.input-var)
+      - name: CLUSTER_CREDENTIALS
+        valueFrom:
+          secretKeyRef:
+            name: cluster-credentials
+            key: cluster2
+
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: downward-api
+  #namespace: andrew-tooling
+spec:
+  steps:
+    - name: print-pod-info
+      image: registry.redhat.io/openshift4/ose-cli-rhel9:v4.18.0-202609201015.p2.g3da7a06.assembly.stream.el9
+      env:
+        - name: MY_POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: MY_POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: MY_POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+      script: |
+        #!/usr/bin/env bash
+        echo "Running in Pod: $MY_POD_NAME"
+        echo "Namespace: $MY_POD_NAMESPACE"
+        echo "Pod IP: $MY_POD_IP"
+        echo "exit 1"
+        exit 1
